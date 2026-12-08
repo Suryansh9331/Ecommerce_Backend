@@ -95,6 +95,7 @@ def _apply_sr_status(shipment, sr_response, now, logger=None):
 
     # Propagate to order status if this is a milestone
     order_target = _ORDER_STATUS_PROPAGATION.get(mapped)
+    order_just_delivered = False
     if order_target and shipment.order_id:
         order = Order.query.filter_by(order_id=shipment.order_id).first()
         if order and order.order_status != order_target:
@@ -109,6 +110,22 @@ def _apply_sr_status(shipment, sr_response, now, logger=None):
                     f"(from {prev_order.value if prev_order else '-'})"
                 ),
             ))
+            if order_target == OrderStatusEnum.DELIVERED:
+                order_just_delivered = True
+
+    if order_just_delivered and shipment.order_id:
+        # Side-effect: email the customer their invoice PDF. Helper is
+        # idempotent via orders.invoice_emailed_at — safe for retries.
+        try:
+            from services.customer_invoice_email import send_customer_invoice_if_due
+            # The service itself commits once it marks invoice_emailed_at;
+            # commit the shipment/order changes first so its row read sees
+            # the DELIVERED state.
+            db.session.commit()
+            send_customer_invoice_if_due(shipment.order_id)
+        except Exception as e:
+            if logger:
+                logger.warning("Customer invoice email failed for %s: %s", shipment.order_id, e)
 
     return f"changed:{prev.value}->{mapped.value}"
 

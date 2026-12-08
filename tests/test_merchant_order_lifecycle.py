@@ -491,6 +491,36 @@ def test_sla_breach_flags_only_overdue_accepted_orders(app):
         assert delivered.sla_breached is False
 
 
+def test_sla_breach_sends_merchant_digest_email(app):
+    """Sprint 4: each flagged merchant gets one digest email summarising
+    their breached orders."""
+    from datetime import datetime, timedelta, timezone
+    from models.enums import OrderStatusEnum
+    from services.sla_breach_service import detect_sla_breaches
+
+    with app.app_context():
+        owner, merchant = _mk_merchant_owner()
+        buyer = _mk_user("b_sla@ex.com")
+        addr = _mk_address(buyer)
+        o1 = _mk_order(buyer, merchant, addr, status=OrderStatusEnum.PROCESSING)
+        o2 = _mk_order(buyer, merchant, addr, status=OrderStatusEnum.PROCESSING)
+        o1.accepted_at = datetime.now(timezone.utc) - timedelta(hours=60)
+        o2.accepted_at = datetime.now(timezone.utc) - timedelta(hours=60)
+        db.session.commit()
+
+        with patch(
+            "auth.email_utils.send_sla_breach_digest_email",
+            return_value=True,
+        ) as spy:
+            summary = detect_sla_breaches()
+        spy.assert_called_once()
+        # One email per merchant even though two orders breached
+        assert summary["merchants_notified"] == 1
+        # Second arg is merchant profile; third is the orders list
+        orders_arg = spy.call_args[0][2]
+        assert len(orders_arg) == 2
+
+
 def test_sla_breach_second_run_is_noop(app):
     """Running the detector twice must not double-count already-flagged orders."""
     from datetime import datetime, timedelta, timezone

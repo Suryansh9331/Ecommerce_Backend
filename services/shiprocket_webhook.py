@@ -173,4 +173,15 @@ def process_shiprocket_webhook(payload, received_token, expected_token,
                 changes["new_order_status"] = order_target.value
 
     db.session.commit()
+
+    # Sprint 4: when the order just flipped to DELIVERED, email the customer
+    # their tax-invoice PDF (idempotent — the helper checks a DB flag).
+    if changes.get("new_order_status") == OrderStatusEnum.DELIVERED.value and shipment.order_id:
+        try:
+            from services.customer_invoice_email import send_customer_invoice_if_due
+            send_customer_invoice_if_due(shipment.order_id)
+        except Exception as e:
+            # Logged inside the helper; swallow here so webhook ack stays clean.
+            pass
+
     return changes

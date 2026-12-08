@@ -79,6 +79,11 @@ class Order(BaseModel):
     # EWB API). We just store the number and print it on the invoice.
     eway_bill_number = db.Column(db.String(32), nullable=True)
 
+    # Set by the shipment-status hook on first DELIVERED transition after we
+    # successfully email the customer their tax invoice PDF. Idempotent —
+    # prevents duplicate emails on sync retries. Phase 2 Sprint 4.
+    invoice_emailed_at = db.Column(db.DateTime, nullable=True)
+
 
     user = db.relationship('User',back_populates='orders')
     
@@ -125,6 +130,7 @@ class Order(BaseModel):
             "rts_marked_at": self.rts_marked_at.isoformat() if self.rts_marked_at else None,
             "sla_breached": bool(self.sla_breached),
             "eway_bill_number": self.eway_bill_number,
+            "invoice_emailed_at": self.invoice_emailed_at.isoformat() if self.invoice_emailed_at else None,
             "created_at": self.created_at.isoformat() if hasattr(self, 'created_at') and self.created_at else None,
             "updated_at": self.updated_at.isoformat() if hasattr(self, 'updated_at') and self.updated_at else None,
             "shipping_address_details": self.shipping_address_obj.serialize() if self.shipping_address_obj else None,

@@ -417,6 +417,60 @@ def send_settlement_released_email(merchant_user, merchant_profile, settlement):
     return send_email(merchant_user.email, subject, template_content, context)
 
 
+def send_sla_breach_digest_email(merchant_user, merchant_profile, orders):
+    """Notify a merchant that one or more of their orders has breached
+    the 48h accept->RTS SLA.
+
+    `orders` is a list of Order model instances; we render a simple HTML
+    table so the merchant can act on them in the same email.
+    """
+    frontend_url = current_app.config.get('FRONTEND_URL', '').rstrip('/')
+    link = f"{frontend_url}/business/orders" if frontend_url else "#"
+
+    rows_html = "".join(
+        f"<tr>"
+        f"<td style='padding:4px 8px;font-family:monospace;'>{o.order_id}</td>"
+        f"<td style='padding:4px 8px;'>"
+        f"{o.accepted_at.strftime('%d %b %Y %H:%M') if o.accepted_at else '-'}"
+        f"</td>"
+        f"</tr>"
+        for o in orders
+    )
+    template_content = """
+        <p>Dear {{ user_name }},</p>
+        <p>The following order{{ plural }} accepted by <strong>{{ business_name }}</strong>
+        {{ plural_has }} been marked <strong>SLA-breached</strong> because
+        they weren't marked Ready-To-Ship within 48 hours of acceptance.</p>
+        <table style="border-collapse: collapse; width: 100%; max-width: 480px;">
+          <thead>
+            <tr style="background:#F2631F; color: white;">
+              <th style="padding:6px 8px; text-align:left;">Order</th>
+              <th style="padding:6px 8px; text-align:left;">Accepted at (UTC)</th>
+            </tr>
+          </thead>
+          <tbody>
+            """ + rows_html + """
+          </tbody>
+        </table>
+        <p>Please mark these orders Ready-To-Ship as soon as possible.
+        Repeated SLA breaches may affect your merchant rating and future
+        settlement cycles.</p>
+        <div class="button-wrapper">
+          <a href="{{ link }}" class="button" target="_blank">Go to orders</a>
+        </div>
+    """
+    context = {
+        'user_name': f"{merchant_user.first_name} {merchant_user.last_name}",
+        'business_name': merchant_profile.business_name,
+        'plural': 's' if len(orders) != 1 else '',
+        'plural_has': 'have' if len(orders) != 1 else 'has',
+        'link': link,
+        'heading': "SLA breach — action required",
+    }
+    subject = f"[SLA breach] {len(orders)} order(s) need Ready-To-Ship — {merchant_profile.business_name}"
+    return send_email(merchant_user.email, subject, template_content, context)
+
+
 def send_admin_alert_email(admin_emails, alert):
     """Fan-out an AdminAlert to the admin notification list.
 

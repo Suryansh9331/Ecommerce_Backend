@@ -23,6 +23,7 @@ from models.system_monitoring import SystemMonitoring
 from routes.superadmin_routes import superadmin_bp
 from routes.merchant_routes import merchant_dashboard_bp
 from routes.settlement_routes import merchant_settlement_bp, admin_settlement_bp
+from routes.return_routes import merchant_return_bp, buyer_return_bp
 from routes.merchant_account_deletion_routes import merchant_account_deletion_bp
 from routes.user_account_deletion_routes import user_account_deletion_bp
 from routes.product_routes import product_bp
@@ -414,6 +415,8 @@ def create_app(config_name=None):
     app.register_blueprint(merchant_dashboard_bp, url_prefix='/api/merchant-dashboard')
     app.register_blueprint(merchant_settlement_bp, url_prefix='/api/merchant-dashboard')
     app.register_blueprint(admin_settlement_bp, url_prefix='/api/superadmin')
+    app.register_blueprint(merchant_return_bp, url_prefix='/api/merchant-dashboard')
+    app.register_blueprint(buyer_return_bp, url_prefix='/api/orders')
     app.register_blueprint(merchant_account_deletion_bp, url_prefix='/api/merchant-dashboard')
     app.register_blueprint(user_account_deletion_bp, url_prefix='/api/users')
     app.register_blueprint(country_bp)

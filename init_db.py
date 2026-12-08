@@ -1172,10 +1172,11 @@ def migrate_order_lifecycle_columns():
 
     existing_columns = {c['name'] for c in inspector.get_columns('orders')}
     new_columns = [
-        ('accepted_at',      'DATETIME NULL'),
-        ('rts_marked_at',    'DATETIME NULL'),
-        ('sla_breached',     'BOOLEAN NOT NULL DEFAULT 0'),
-        ('eway_bill_number', 'VARCHAR(32) NULL'),
+        ('accepted_at',       'DATETIME NULL'),
+        ('rts_marked_at',     'DATETIME NULL'),
+        ('sla_breached',      'BOOLEAN NOT NULL DEFAULT 0'),
+        ('eway_bill_number',  'VARCHAR(32) NULL'),
+        ('invoice_emailed_at','DATETIME NULL'),  # Sprint 4
     ]
     missing = [(n, ddl) for n, ddl in new_columns if n not in existing_columns]
 
