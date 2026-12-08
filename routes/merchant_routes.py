@@ -3562,6 +3562,29 @@ def get_order_label(order_id):
         return jsonify({'error': 'Internal server error'}), 500
 
 
+@merchant_dashboard_bp.route('/orders/<order_id>/cancel', methods=['POST'])
+@merchant_role_required
+def cancel_merchant_order(order_id):
+    """Merchant cancels a pre-shipment order.
+
+    Body: { "reason": "Out of stock / price mis-listed / etc." }
+    Rejects if the order is past SHIPPED (per the status-transition graph).
+    """
+    try:
+        user_id = get_jwt_identity()
+        payload = request.get_json(silent=True) or {}
+        result = MerchantOrderController.cancel_order(
+            user_id=user_id, order_id=order_id,
+            reason=payload.get('reason', ''),
+        )
+        return jsonify(result), 200
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        current_app.logger.error(f"cancel_merchant_order error on {order_id}: {e}")
+        return jsonify({'error': 'Internal server error'}), 500
+
+
 @merchant_dashboard_bp.route('/orders/<order_id>/eway-bill', methods=['POST'])
 @merchant_role_required
 def set_order_eway_bill(order_id):

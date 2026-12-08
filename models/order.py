@@ -84,6 +84,12 @@ class Order(BaseModel):
     # prevents duplicate emails on sync retries. Phase 2 Sprint 4.
     invoice_emailed_at = db.Column(db.DateTime, nullable=True)
 
+    # Buyer GSTIN for B2B orders (Phase 2 Sprint 6). When set, the invoice
+    # for this order is reported as B2B in GSTR-1 instead of B2C, which
+    # lets the buyer claim input tax credit. Validated at capture time
+    # via common.gstin_validator — same regex our merchant onboarding uses.
+    buyer_gstin = db.Column(db.String(15), nullable=True, index=True)
+
 
     user = db.relationship('User',back_populates='orders')
     
@@ -131,6 +137,7 @@ class Order(BaseModel):
             "sla_breached": bool(self.sla_breached),
             "eway_bill_number": self.eway_bill_number,
             "invoice_emailed_at": self.invoice_emailed_at.isoformat() if self.invoice_emailed_at else None,
+            "buyer_gstin": self.buyer_gstin,
             "created_at": self.created_at.isoformat() if hasattr(self, 'created_at') and self.created_at else None,
             "updated_at": self.updated_at.isoformat() if hasattr(self, 'updated_at') and self.updated_at else None,
             "shipping_address_details": self.shipping_address_obj.serialize() if self.shipping_address_obj else None,

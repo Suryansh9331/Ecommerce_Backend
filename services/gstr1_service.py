@@ -172,7 +172,9 @@ def build_gstr1_for_merchant(merchant_id: int, month: str) -> dict:
             continue
 
         billing = order.billing_address_obj or order.shipping_address_obj
-        buyer_gstin = None  # We don't currently capture buyer GSTIN per order
+        # Sprint 6: buyer_gstin captured at checkout/order detail. When
+        # present, invoice flows into B2B; else B2C.
+        buyer_gstin = getattr(order, "buyer_gstin", None)
         pos = _state_code(
             billing.state_province if billing else None,
             buyer_gstin,

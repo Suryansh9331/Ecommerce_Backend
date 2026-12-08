@@ -1177,6 +1177,7 @@ def migrate_order_lifecycle_columns():
         ('sla_breached',      'BOOLEAN NOT NULL DEFAULT 0'),
         ('eway_bill_number',  'VARCHAR(32) NULL'),
         ('invoice_emailed_at','DATETIME NULL'),  # Sprint 4
+        ('buyer_gstin',       'VARCHAR(15) NULL'),  # Sprint 6
     ]
     missing = [(n, ddl) for n, ddl in new_columns if n not in existing_columns]
 

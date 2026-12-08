@@ -554,6 +554,63 @@ class MerchantOrderController:
         }
 
     @staticmethod
+    def cancel_order(user_id: int, order_id: str, reason: str) -> dict:
+        """Merchant cancels a pre-shipment order.
+
+        Requires a reason (shown on the audit trail + status history). Legal
+        pre-ship states only — we rely on the Sprint 1 status transition
+        graph to reject anything already shipped/delivered.
+
+        Side effects:
+          * Order status flips to CANCELLED_BY_MERCHANT
+          * Stock is restored for every OrderItem on this merchant's slice
+          * History entry is appended with the reason
+          * Any pending settlement rows that include this order are untouched
+            (money hasn't moved yet — the next cycle will simply not pick
+            this order up because it isn't DELIVERED)
+        """
+        if not reason or not reason.strip():
+            raise ValueError("Cancellation reason is required")
+
+        merchant = MerchantOrderController._resolve_merchant(user_id)
+        order = MerchantOrderController._load_order_for_merchant(order_id, merchant.id)
+
+        try:
+            previous = order.order_status
+            validate_transition(previous, OrderStatusEnum.CANCELLED_BY_MERCHANT)
+            order.order_status = OrderStatusEnum.CANCELLED_BY_MERCHANT
+            MerchantOrderController._append_history(
+                order,
+                OrderStatusEnum.CANCELLED_BY_MERCHANT,
+                user_id,
+                f"Merchant cancelled: {reason.strip()[:255]} (was {previous.value})",
+            )
+        except IllegalStatusTransition as e:
+            db.session.rollback()
+            raise ValueError(str(e))
+
+        # Restore stock for every item this merchant owns on the order.
+        # (If stock was already restored for this item — e.g. idempotent
+        # retry — the arithmetic is still safe; ProductStock just grows.)
+        from models.product_stock import ProductStock
+        restored = 0
+        for item in order.items:
+            if item.merchant_id != merchant.id or not item.product_id:
+                continue
+            stock = ProductStock.query.filter_by(product_id=item.product_id).first()
+            if stock:
+                stock.stock_qty = (stock.stock_qty or 0) + (item.quantity or 0)
+                restored += 1
+
+        db.session.commit()
+        return {
+            "order_id": order.order_id,
+            "order_status": order.order_status.value,
+            "reason": reason.strip(),
+            "stock_lines_restored": restored,
+        }
+
+    @staticmethod
     def set_eway_bill(user_id: int, order_id: str, eway_bill_number: str):
         """Record the manually-generated e-way bill number on the order.
 

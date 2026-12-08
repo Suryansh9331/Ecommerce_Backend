@@ -228,6 +228,56 @@ def get_order(order_id):
         }), 500
 
 
+@order_bp.route('/<string:order_id>/buyer-gstin', methods=['POST'])
+@jwt_required()
+def set_buyer_gstin(order_id):
+    """Buyer attaches their GSTIN to the order so the invoice is reported
+    B2B in GSTR-1. Can be called pre-invoice; no-op silently after invoice
+    is issued to avoid retro-amending compliance data.
+
+    Body: { "gstin": "27ABCDE1234F1Z5" }
+    """
+    try:
+        user_id = get_jwt_identity()
+        payload = request.get_json(silent=True) or {}
+        raw = payload.get('gstin', '')
+
+        from common.gstin_validator import is_valid_gstin_format, normalize_gstin
+        gstin = normalize_gstin(raw)
+        if not gstin or not is_valid_gstin_format(gstin):
+            return jsonify({
+                "error": "Invalid GSTIN — must be 15 chars (state code + PAN + entity + checksum)",
+            }), 400
+
+        order = Order.query.filter_by(order_id=order_id).first()
+        if not order:
+            return jsonify({"error": "Order not found"}), 404
+        if order.user_id is None or int(order.user_id) != int(user_id):
+            return jsonify({"error": "Not allowed"}), 403
+
+        # Once an invoice exists for this order, locking the GSTIN keeps the
+        # GSTR-1 clean. Caller sees current value, treats as success.
+        from models.invoice import Invoice
+        has_invoice = Invoice.query.filter_by(order_id=order.order_id).first() is not None
+        if has_invoice and order.buyer_gstin:
+            return jsonify({
+                "order_id": order.order_id,
+                "buyer_gstin": order.buyer_gstin,
+                "locked": True,
+            }), 200
+
+        order.buyer_gstin = gstin
+        db.session.commit()
+        return jsonify({
+            "order_id": order.order_id,
+            "buyer_gstin": gstin,
+            "locked": False,
+        }), 200
+    except Exception as e:
+        current_app.logger.error(f"set_buyer_gstin error: {e}")
+        return jsonify({"error": "Internal server error"}), 500
+
+
 @order_bp.route('/<string:order_id>/fulfillment', methods=['GET'])
 @jwt_required()
 def get_order_fulfillment_view(order_id):
