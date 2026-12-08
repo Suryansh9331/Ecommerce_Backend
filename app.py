@@ -284,12 +284,14 @@ def create_app(config_name=None):
                     migrate_commission_columns,
                     seed_hsn_gst_mapping,
                     migrate_order_lifecycle_columns,
+                    ensure_settlement_tables,
                 )
                 migrate_meesho_product_fields()
                 migrate_shipment_tracking_columns()
                 migrate_commission_columns()
                 seed_hsn_gst_mapping()
                 migrate_order_lifecycle_columns()
+                ensure_settlement_tables()
             except Exception as e:
                 print(f"[boot] Skipped Meesho product field migration: {e}")
 

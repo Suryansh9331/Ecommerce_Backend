@@ -1194,6 +1194,39 @@ def migrate_order_lifecycle_columns():
         print(f"✗ Failed to add order lifecycle columns: {str(e)}")
 
 
+def ensure_settlement_tables():
+    """Idempotently create Phase 2 Sprint 3 settlement + admin alert tables.
+
+    SQLAlchemy's `db.create_all()` will add them on a brand-new DB; this
+    function is the self-healer for existing deploys. It only CREATEs if
+    the tables are missing — no ALTERs.
+    """
+    print("\nEnsuring Settlement + AdminAlert tables:")
+    print("----------------------------------------")
+    try:
+        inspector = db.inspect(db.engine)
+        existing = set(inspector.get_table_names())
+        needed = {'settlements', 'settlement_orders', 'admin_alerts'}
+        missing = needed - existing
+        if not missing:
+            print("✓ Settlement tables already present")
+            return
+        # Use SQLAlchemy to create only the missing tables.
+        from models.settlement import Settlement, SettlementOrder
+        from models.admin_alert import AdminAlert
+        targets = []
+        if 'settlements' in missing:
+            targets.append(Settlement.__table__)
+        if 'settlement_orders' in missing:
+            targets.append(SettlementOrder.__table__)
+        if 'admin_alerts' in missing:
+            targets.append(AdminAlert.__table__)
+        db.metadata.create_all(bind=db.engine, tables=targets)
+        print(f"✓ Created {len(targets)} settlement/alert table(s): {sorted(missing)}")
+    except Exception as e:
+        print(f"✗ Failed to create settlement tables: {str(e)}")
+
+
 def migrate_date_of_birth_gender_columns():
     """Add date_of_birth and gender columns to users table if they don't exist."""
     print("\nMigrating date_of_birth and gender columns:")
@@ -1904,6 +1937,7 @@ def init_database():
         migrate_commission_columns()
         seed_hsn_gst_mapping()
         migrate_order_lifecycle_columns()
+        ensure_settlement_tables()
 
         # Verify all tables are created
         verify_all_tables()
