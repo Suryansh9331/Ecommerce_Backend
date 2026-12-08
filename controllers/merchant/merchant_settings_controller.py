@@ -3,6 +3,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from flask_jwt_extended import get_jwt_identity
 from werkzeug.security import check_password_hash, generate_password_hash
 from common.database import db
+from common.bank_validator import (
+    is_valid_account_number,
+    is_valid_ifsc,
+    normalize_account_number,
+    normalize_ifsc,
+)
 import logging
 
 logger = logging.getLogger(__name__)
@@ -125,10 +131,25 @@ class MerchantSettingsController:
                 merchant.business_name = account_data['account_name']
 
             if 'account_number' in account_data and account_data['account_number']:
-                merchant.bank_account_number = account_data['account_number']
+                acc_raw = account_data['account_number']
+                if not is_valid_account_number(acc_raw):
+                    return {
+                        "message": "Invalid account number — must be 9-18 digits.",
+                        "field": "account_number",
+                    }, 400
+                merchant.bank_account_number = normalize_account_number(acc_raw)
 
             if 'ifsc_code' in account_data and account_data['ifsc_code']:
-                merchant.bank_ifsc_code = account_data['ifsc_code']
+                ifsc_raw = account_data['ifsc_code']
+                if not is_valid_ifsc(ifsc_raw):
+                    return {
+                        "message": (
+                            "Invalid IFSC — must be 11 chars: 4 letters + '0' + "
+                            "6 alphanumeric (e.g. HDFC0001234)."
+                        ),
+                        "field": "ifsc_code",
+                    }, 400
+                merchant.bank_ifsc_code = normalize_ifsc(ifsc_raw)
 
             if 'bank_name' in account_data and account_data['bank_name']:
                 merchant.bank_name = account_data['bank_name']

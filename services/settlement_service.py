@@ -38,10 +38,15 @@ from services.admin_alert_service import (
     ALERT_TYPE_SETTLEMENT_RUN_FAILED,
     raise_alert,
 )
+
+
+ALERT_TYPE_BANK_DETAILS_MISSING = "settlement_bank_details_missing"
 from services.commission_service import (
     calculate_settlement,
     resolve_commission_pct,
 )
+from common.bank_validator import is_valid_account_number, is_valid_ifsc
+from models.settlement import SettlementAdjustment
 
 
 logger = logging.getLogger(__name__)
@@ -191,6 +196,27 @@ def _previous_carry_forward(merchant_id: int) -> Decimal:
     return Decimal("0.00")
 
 
+def _bank_details_complete(merchant: MerchantProfile) -> bool:
+    """A merchant must have both a valid account number AND IFSC before
+    we create a settlement — otherwise the admin can't bulk-NEFT the
+    payout. We raise an AdminAlert when gating a merchant out so ops
+    knows to chase them."""
+    return (
+        is_valid_account_number(getattr(merchant, "bank_account_number", None))
+        and is_valid_ifsc(getattr(merchant, "bank_ifsc_code", None))
+    )
+
+
+def _pending_adjustments_for_merchant(merchant_id: int):
+    """Adjustments that have NOT yet been applied to any settlement."""
+    return (
+        SettlementAdjustment.query
+        .filter_by(merchant_id=merchant_id, applied_to_settlement_id=None)
+        .order_by(SettlementAdjustment.created_at.asc())
+        .all()
+    )
+
+
 def generate_settlement_for_merchant(
     merchant: MerchantProfile,
     cycle_date: date,
@@ -209,7 +235,32 @@ def generate_settlement_for_merchant(
 
     carry = _previous_carry_forward(merchant.id)
     eligible = _eligible_order_items(merchant.id, cycle_date)
-    if not eligible and carry == Decimal("0.00"):
+    adjustments = _pending_adjustments_for_merchant(merchant.id)
+    adjustments_total = sum((Decimal(a.amount) for a in adjustments), Decimal("0.00"))
+
+    if not eligible and carry == Decimal("0.00") and adjustments_total == Decimal("0.00"):
+        return None
+
+    # Bank-details gate — if money would move but the merchant has no valid
+    # bank details, raise an alert and skip creating the settlement. The
+    # orders stay eligible for the next run, so nothing is lost.
+    if not _bank_details_complete(merchant):
+        raise_alert(
+            alert_type=ALERT_TYPE_BANK_DETAILS_MISSING,
+            severity="warning",
+            subject=(
+                f"Merchant {merchant.business_name} has eligible payouts but "
+                f"missing/invalid bank details"
+            ),
+            message=(
+                f"merchant_id={merchant.id}: either bank_account_number or "
+                f"bank_ifsc_code is missing/invalid. {len(eligible)} order(s) "
+                f"are ready to settle; ask the merchant to complete their "
+                f"profile before the next cycle."
+            ),
+            related_entity_type="merchant",
+            related_entity_id=merchant.id,
+        )
         return None
 
     totals = {
@@ -266,7 +317,24 @@ def generate_settlement_for_merchant(
     settlement.tcs             = totals["tcs"]
     settlement.tds             = totals["tds"]
     settlement.shipping_deducted = Decimal("0.00")  # we absorb shipping at checkout
-    settlement.net_payable = totals["net"] + carry
+    # Stack: order totals + previous-cycle carry + admin adjustments.
+    settlement.net_payable = totals["net"] + carry + adjustments_total
+
+    # Mark the adjustments we just folded in as applied to this settlement
+    # so the next cycle doesn't re-apply them. Capture their sum in the
+    # settlement.notes field (append, don't overwrite) for auditability.
+    if adjustments:
+        for adj in adjustments:
+            adj.applied_to_settlement_id = settlement.settlement_id
+        note_lines = [
+            f"adj {a.reason_code} Rs {a.amount} (#{a.adjustment_id})"
+            for a in adjustments
+        ]
+        joined = "; ".join(note_lines)
+        settlement.notes = (
+            (settlement.notes + "\n" if settlement.notes else "")
+            + f"applied adjustments: {joined}"
+        )
 
     db.session.commit()
 
@@ -353,7 +421,11 @@ def mark_released(
     bank_reference: str,
     notes: Optional[str] = None,
 ) -> Settlement:
-    """Admin marks a pending settlement as paid out."""
+    """Admin marks a pending settlement as paid out.
+
+    Side effect: emails the merchant with the UTR + link to their payouts
+    page. Email failure is logged but does NOT block the release — the
+    money has already moved by this point."""
     if not bank_reference or not bank_reference.strip():
         raise ValueError("bank_reference is required (NEFT UTR)")
 
@@ -372,7 +444,76 @@ def mark_released(
     if notes:
         s.notes = notes
     db.session.commit()
+
+    # Fire the merchant notification. We've already committed — if email
+    # fails, the state is still correct; ops can resend from the dashboard.
+    try:
+        merchant = s.merchant
+        if merchant and merchant.user_id:
+            # Avoid circular import at module top; keep this local.
+            from auth.models.models import User
+            from auth.email_utils import send_settlement_released_email
+            merchant_user = User.query.get(merchant.user_id)
+            if merchant_user and merchant_user.email:
+                send_settlement_released_email(merchant_user, merchant, s)
+    except Exception as e:
+        logger.warning(
+            "Settlement release email failed for settlement %s: %s",
+            s.settlement_id, e,
+        )
     return s
+
+
+def create_adjustment(
+    *,
+    merchant_id: int,
+    amount,
+    reason_code: str,
+    description: str,
+    user_id: Optional[int] = None,
+) -> SettlementAdjustment:
+    """Create a signed adjustment that will fold into the merchant's NEXT
+    cycle. Admin-authored; immutable once saved — reverse by creating a
+    second adjustment with the opposite sign."""
+    if amount is None:
+        raise ValueError("amount is required")
+    amt = Decimal(str(amount))
+    if amt == Decimal("0"):
+        raise ValueError("amount must be non-zero")
+    if not reason_code or not reason_code.strip():
+        raise ValueError("reason_code is required")
+    if not description or not description.strip():
+        raise ValueError("description is required")
+
+    merchant = MerchantProfile.query.get(merchant_id)
+    if not merchant:
+        raise ValueError(f"Merchant {merchant_id} not found")
+
+    adj = SettlementAdjustment(
+        merchant_id=merchant.id,
+        amount=amt,
+        reason_code=reason_code.strip()[:32],
+        description=description.strip(),
+        created_by_user_id=user_id,
+    )
+    db.session.add(adj)
+    db.session.commit()
+    return adj
+
+
+def list_adjustments(
+    merchant_id: Optional[int] = None,
+    applied: Optional[bool] = None,
+    limit: int = 200,
+):
+    q = SettlementAdjustment.query
+    if merchant_id is not None:
+        q = q.filter_by(merchant_id=merchant_id)
+    if applied is True:
+        q = q.filter(SettlementAdjustment.applied_to_settlement_id.isnot(None))
+    elif applied is False:
+        q = q.filter(SettlementAdjustment.applied_to_settlement_id.is_(None))
+    return q.order_by(SettlementAdjustment.created_at.desc()).limit(limit).all()
 
 
 def mark_held(settlement_id: int, *, user_id: int, notes: str) -> Settlement:

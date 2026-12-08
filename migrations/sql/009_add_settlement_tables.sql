@@ -62,6 +62,26 @@ CREATE TABLE IF NOT EXISTS settlement_orders (
 
 CREATE INDEX idx_settlement_order_merchant ON settlement_orders (merchant_id);
 
+CREATE TABLE IF NOT EXISTS settlement_adjustments (
+    adjustment_id            INT AUTO_INCREMENT PRIMARY KEY,
+    merchant_id              INT NOT NULL,
+    amount                   DECIMAL(14,2) NOT NULL,
+    reason_code              VARCHAR(32) NOT NULL,
+    description              TEXT NOT NULL,
+    applied_to_settlement_id INT NULL,
+    created_by_user_id       INT NULL,
+    created_at               DATETIME NOT NULL,
+    CONSTRAINT fk_adj_merchant FOREIGN KEY (merchant_id)
+        REFERENCES merchant_profiles(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_adj_settlement FOREIGN KEY (applied_to_settlement_id)
+        REFERENCES settlements(settlement_id) ON DELETE SET NULL,
+    CONSTRAINT fk_adj_user FOREIGN KEY (created_by_user_id)
+        REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_adj_merchant ON settlement_adjustments (merchant_id);
+CREATE INDEX idx_adj_applied ON settlement_adjustments (applied_to_settlement_id);
+
 CREATE TABLE IF NOT EXISTS admin_alerts (
     alert_id              INT AUTO_INCREMENT PRIMARY KEY,
     severity              VARCHAR(16)  NOT NULL DEFAULT 'warning',

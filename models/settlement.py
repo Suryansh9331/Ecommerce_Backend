@@ -120,6 +120,59 @@ class Settlement(BaseModel):
         return data
 
 
+class SettlementAdjustment(BaseModel):
+    """
+    Admin-authored adjustment applied as a signed delta to a merchant's NEXT
+    pending settlement (or to a specific settlement when linked). Used for:
+
+      * Clawing back money from a merchant after a post-release return
+      * One-off fee refunds ("sorry, we miscalculated the commission")
+      * Promotional credits / penalties
+
+    Each adjustment is immutable once created — if you need to reverse one,
+    author a second adjustment with the opposite sign. This keeps the audit
+    trail clean and matches how every real accounting system works.
+    """
+    __tablename__ = 'settlement_adjustments'
+
+    adjustment_id = db.Column(db.Integer, primary_key=True)
+    merchant_id = db.Column(
+        db.Integer,
+        db.ForeignKey('merchant_profiles.id', ondelete='RESTRICT'),
+        nullable=False,
+        index=True,
+    )
+    # Signed value. Negative = we're clawing money back (merchant owes us).
+    amount = db.Column(db.Numeric(14, 2), nullable=False)
+    reason_code = db.Column(db.String(32), nullable=False)
+    description = db.Column(db.Text, nullable=False)
+
+    applied_to_settlement_id = db.Column(
+        db.Integer,
+        db.ForeignKey('settlements.settlement_id', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    created_by_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('users.id', ondelete='SET NULL'),
+        nullable=True,
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    def serialize(self):
+        return {
+            "adjustment_id": self.adjustment_id,
+            "merchant_id": self.merchant_id,
+            "amount": str(self.amount),
+            "reason_code": self.reason_code,
+            "description": self.description,
+            "applied_to_settlement_id": self.applied_to_settlement_id,
+            "created_by_user_id": self.created_by_user_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class SettlementOrder(BaseModel):
     """
     Links an order to the settlement that paid it out.

@@ -3,7 +3,7 @@ from .category import Category
 from .brand import Brand
 from .hsn_gst_mapping import HsnGstMapping
 from .invoice import Invoice, InvoiceSequence
-from .settlement import Settlement, SettlementOrder
+from .settlement import Settlement, SettlementOrder, SettlementAdjustment
 from .admin_alert import AdminAlert
 from .product_attribute import ProductAttribute
 from .product_media import ProductMedia

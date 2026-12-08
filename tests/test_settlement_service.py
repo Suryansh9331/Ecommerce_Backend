@@ -48,6 +48,10 @@ def _mk_merchant(email="m@ex.com", override_pct=None):
         business_address="1 Market Rd", country_code="IN",
         state_province="Maharashtra", city="Pune", postal_code="411001",
         gstin="27ABCDE1234F1Z5",
+        # Sprint 3.5: generator gates on valid bank details — seed defaults
+        # so existing settlement tests keep working.
+        bank_account_number="123456789012",
+        bank_ifsc_code="HDFC0001234",
     )
     if override_pct is not None:
         m.commission_pct_override = override_pct

@@ -1206,19 +1206,21 @@ def ensure_settlement_tables():
     try:
         inspector = db.inspect(db.engine)
         existing = set(inspector.get_table_names())
-        needed = {'settlements', 'settlement_orders', 'admin_alerts'}
+        needed = {'settlements', 'settlement_orders', 'settlement_adjustments', 'admin_alerts'}
         missing = needed - existing
         if not missing:
             print("✓ Settlement tables already present")
             return
         # Use SQLAlchemy to create only the missing tables.
-        from models.settlement import Settlement, SettlementOrder
+        from models.settlement import Settlement, SettlementOrder, SettlementAdjustment
         from models.admin_alert import AdminAlert
         targets = []
         if 'settlements' in missing:
             targets.append(Settlement.__table__)
         if 'settlement_orders' in missing:
             targets.append(SettlementOrder.__table__)
+        if 'settlement_adjustments' in missing:
+            targets.append(SettlementAdjustment.__table__)
         if 'admin_alerts' in missing:
             targets.append(AdminAlert.__table__)
         db.metadata.create_all(bind=db.engine, tables=targets)

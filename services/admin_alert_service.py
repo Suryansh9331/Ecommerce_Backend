@@ -1,11 +1,12 @@
 """
 Thin helpers around the AdminAlert table.
 
-Keep this file tiny — it's a light wrapper, not a notification engine. If/when
-we add email/SMS fan-out, wire it to a scheduler that polls unresolved alerts
-instead of making the wrapper do more.
+Keep this file tiny — it's a light wrapper, not a notification engine. Email
+fan-out IS triggered here for critical alerts, but we swallow email failures
+so a broken SMTP never blocks the alert from being recorded.
 """
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -14,6 +15,18 @@ from models.admin_alert import AdminAlert
 
 
 logger = logging.getLogger(__name__)
+
+
+def _admin_notification_emails():
+    """Comma-separated list of admin emails to notify on critical alerts.
+
+    Read from env ADMIN_ALERT_EMAILS so prod ops can edit without a deploy.
+    Falls back to empty — alerts still land on the dashboard regardless.
+    """
+    raw = os.getenv("ADMIN_ALERT_EMAILS", "").strip()
+    if not raw:
+        return []
+    return [e.strip() for e in raw.split(",") if e.strip()]
 
 
 # Known types used across the codebase — keep as module constants so the
@@ -68,6 +81,19 @@ def raise_alert(
         "admin_alert raised: type=%s severity=%s subject=%s",
         alert_type, severity, subject[:80],
     )
+
+    # Fan-out: email the admin list ONLY for critical alerts. 'warning' and
+    # 'info' stay on the dashboard — fan-out spam defeats the purpose.
+    if severity == "critical":
+        try:
+            recipients = _admin_notification_emails()
+            if recipients:
+                from auth.email_utils import send_admin_alert_email
+                send_admin_alert_email(recipients, alert)
+        except Exception as e:
+            # Swallow — the alert is already recorded; email is a nice-to-have.
+            logger.warning("admin_alert email fan-out failed: %s", e)
+
     return alert
 
 

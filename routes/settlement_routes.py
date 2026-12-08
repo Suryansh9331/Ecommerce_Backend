@@ -23,6 +23,8 @@ from services.admin_alert_service import (
     resolve_alert,
 )
 from services.settlement_service import (
+    create_adjustment,
+    list_adjustments,
     mark_held,
     mark_released,
     preview_next_cycle,
@@ -322,6 +324,157 @@ def admin_pending_payouts_csv():
         )
     except Exception as e:
         current_app.logger.error(f"admin_pending_payouts_csv error: {e}")
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@admin_settlement_bp.route('/settlements/gstr-8/<string:month>.json', methods=['GET'])
+@super_admin_role_required
+def admin_gstr8_json(month):
+    """Per-GSTIN per-GST-rate TCS breakdown for GSTR-8 filing.
+
+    The CSV (below) is a quick summary; this JSON mirrors the shape GSTR-8
+    actually wants on the portal — rate-wise supply splits so CAs can
+    copy-paste without re-aggregating. Rates come from each OrderItem's
+    `gst_rate_applied_at_purchase` snapshot taken at purchase time.
+    """
+    from decimal import Decimal
+    from models.order import OrderItem
+    from models.settlement import SettlementOrder
+
+    try:
+        try:
+            yr, mo = month.split("-")
+            yr = int(yr); mo = int(mo)
+        except Exception:
+            return jsonify({"error": "month must be YYYY-MM"}), 400
+        first_day = date(yr, mo, 1)
+        next_month = date(yr + (1 if mo == 12 else 0), 1 if mo == 12 else mo + 1, 1)
+
+        # Collect every SettlementOrder in this month, then group by merchant
+        # GSTIN + gst_rate inside Python. Done this way because we also need
+        # the per-order GST rate from OrderItem rows — hard to express as a
+        # single GROUP BY without SQL gymnastics.
+        q = (
+            db.session.query(SettlementOrder, Settlement, MerchantProfile)
+            .join(Settlement, Settlement.settlement_id == SettlementOrder.settlement_id)
+            .join(MerchantProfile, MerchantProfile.id == SettlementOrder.merchant_id)
+            .filter(Settlement.cycle_date >= first_day)
+            .filter(Settlement.cycle_date < next_month)
+        )
+        rows = q.all()
+
+        # Map: gstin -> { rate_key -> {taxable, tcs} }
+        by_gstin = {}
+        for so, s, m in rows:
+            gstin = m.gstin or f"UNREG-M{m.id}"
+            # Per-order GST rate: look at this order's items for THIS merchant.
+            items = OrderItem.query.filter_by(
+                order_id=so.order_id, merchant_id=so.merchant_id,
+            ).all()
+            rates = {Decimal(i.gst_rate_applied_at_purchase or 0) for i in items}
+            # If an order spans multiple rates, we split the taxable value
+            # proportionally by each item's line_item_total. Edge case —
+            # most orders have one rate.
+            if len(rates) == 1:
+                rate_val = rates.pop() if rates else Decimal("0")
+                bucket = by_gstin.setdefault(gstin, {}).setdefault(
+                    f"{rate_val}", {
+                        "business_name": m.business_name or "",
+                        "gstin": gstin,
+                        "gst_rate_pct": str(rate_val),
+                        "taxable_supply": Decimal("0.00"),
+                        "tcs_collected": Decimal("0.00"),
+                    },
+                )
+                bucket["taxable_supply"] += Decimal(so.gross_amount or 0)
+                bucket["tcs_collected"] += Decimal(so.tcs or 0)
+            else:
+                total_line = sum(
+                    Decimal(i.line_item_total_inclusive_gst or 0) for i in items
+                ) or Decimal("1")
+                for item in items:
+                    rate = Decimal(item.gst_rate_applied_at_purchase or 0)
+                    share = Decimal(item.line_item_total_inclusive_gst or 0) / total_line
+                    bucket = by_gstin.setdefault(gstin, {}).setdefault(
+                        f"{rate}", {
+                            "business_name": m.business_name or "",
+                            "gstin": gstin,
+                            "gst_rate_pct": str(rate),
+                            "taxable_supply": Decimal("0.00"),
+                            "tcs_collected": Decimal("0.00"),
+                        },
+                    )
+                    bucket["taxable_supply"] += (Decimal(so.gross_amount or 0) * share)
+                    bucket["tcs_collected"] += (Decimal(so.tcs or 0) * share)
+
+        # Flatten + stringify Decimals for JSON stability
+        details = []
+        totals = {"taxable_supply": Decimal("0.00"), "tcs_collected": Decimal("0.00")}
+        for gstin, rates in by_gstin.items():
+            for key, bucket in rates.items():
+                details.append({
+                    "gstin": bucket["gstin"],
+                    "business_name": bucket["business_name"],
+                    "gst_rate_pct": bucket["gst_rate_pct"],
+                    "taxable_supply": f"{bucket['taxable_supply']:.2f}",
+                    "tcs_collected": f"{bucket['tcs_collected']:.2f}",
+                })
+                totals["taxable_supply"] += bucket["taxable_supply"]
+                totals["tcs_collected"] += bucket["tcs_collected"]
+
+        return jsonify({
+            "month": month,
+            "generated_at": date.today().isoformat(),
+            "entries": details,
+            "totals": {k: f"{v:.2f}" for k, v in totals.items()},
+            "entry_count": len(details),
+        }), 200
+    except Exception as e:
+        current_app.logger.error(f"admin_gstr8_json error: {e}", exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+# -------- adjustments --------
+
+@admin_settlement_bp.route('/settlements/adjustments', methods=['GET'])
+@super_admin_role_required
+def admin_list_adjustments():
+    try:
+        merchant_id = request.args.get('merchant_id', type=int)
+        applied_arg = request.args.get('applied')
+        applied = None
+        if applied_arg is not None:
+            applied = applied_arg.lower() in ('1', 'true', 'yes')
+        rows = list_adjustments(merchant_id=merchant_id, applied=applied)
+        return jsonify({"adjustments": [a.serialize() for a in rows]}), 200
+    except Exception as e:
+        current_app.logger.error(f"admin_list_adjustments error: {e}")
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@admin_settlement_bp.route('/settlements/adjustments', methods=['POST'])
+@super_admin_role_required
+def admin_create_adjustment():
+    """Create a signed settlement adjustment that will fold into the merchant's
+    NEXT cycle.
+
+    Body: { merchant_id, amount (signed decimal), reason_code, description }
+    """
+    try:
+        user_id = get_jwt_identity()
+        payload = request.get_json(silent=True) or {}
+        adj = create_adjustment(
+            merchant_id=int(payload.get('merchant_id')),
+            amount=payload.get('amount'),
+            reason_code=payload.get('reason_code', ''),
+            description=payload.get('description', ''),
+            user_id=user_id,
+        )
+        return jsonify(adj.serialize()), 201
+    except (ValueError, TypeError) as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        current_app.logger.error(f"admin_create_adjustment error: {e}")
         return jsonify({"error": "Internal server error"}), 500
 
 

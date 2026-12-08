@@ -381,6 +381,89 @@ def send_merchant_profile_rejection_email(merchant_user, merchant_profile, reaso
     subject = f"Important: Your Merchant Profile for {merchant_profile.business_name} was Rejected"
     return send_email(merchant_user.email, subject, template_content, context)
 
+def send_settlement_released_email(merchant_user, merchant_profile, settlement):
+    """Notify merchant that a settlement has been paid out.
+
+    Called from admin release action. Failure is logged inside send_email
+    and we return the bool so the caller can keep going if SMTP is down.
+    """
+    frontend_url = current_app.config.get('FRONTEND_URL', '').rstrip('/')
+    link = f"{frontend_url}/business/payouts" if frontend_url else "#"
+
+    template_content = """
+        <p>Dear {{ user_name }},</p>
+        <p>Your settlement for cycle <strong>{{ cycle_date }}</strong> has
+        been released. Rs {{ net_payable }} has been transferred to your
+        registered bank account.</p>
+        <p><strong>UTR / bank reference:</strong> {{ utr }}</p>
+        <p><strong>Orders settled:</strong> {{ order_count }}</p>
+        <div class="button-wrapper">
+          <a href="{{ link }}" class="button" target="_blank">View statement</a>
+        </div>
+        <p>Keep this email for your records — it is the proof of payment
+        for your accounting / GST input credit reconciliation.</p>
+        <p>Regards,<br/>The Team</p>
+    """
+    context = {
+        'user_name': f"{merchant_user.first_name} {merchant_user.last_name}",
+        'cycle_date': settlement.cycle_date.isoformat(),
+        'net_payable': f"{settlement.net_payable}",
+        'utr': settlement.bank_reference or 'pending',
+        'order_count': settlement.order_lines.count() if settlement.order_lines else 0,
+        'link': link,
+        'heading': "Your payout has been released",
+    }
+    subject = f"Payout released for {merchant_profile.business_name} — Rs {settlement.net_payable}"
+    return send_email(merchant_user.email, subject, template_content, context)
+
+
+def send_admin_alert_email(admin_emails, alert):
+    """Fan-out an AdminAlert to the admin notification list.
+
+    `admin_emails` is a list of strings (or a single string). Best-effort —
+    returns the number of successful sends. Failures are swallowed per
+    recipient so one broken address doesn't block the rest.
+    """
+    if isinstance(admin_emails, str):
+        admin_emails = [admin_emails]
+    if not admin_emails:
+        return 0
+
+    severity_badge = {
+        "critical": "🔴 Critical",
+        "warning":  "🟡 Warning",
+        "info":     "🔵 Info",
+    }.get(alert.severity, alert.severity.title())
+
+    template_content = """
+        <p><strong>{{ severity_badge }} alert on Aoin platform.</strong></p>
+        <p><strong>Type:</strong> {{ alert_type }}</p>
+        <p><strong>Subject:</strong> {{ subject_text }}</p>
+        <blockquote style="border-left:3px solid #ccc; padding-left:12px; color:#555;">
+            {{ message }}
+        </blockquote>
+        {% if related_entity_type %}
+        <p><strong>Related:</strong> {{ related_entity_type }} #{{ related_entity_id }}</p>
+        {% endif %}
+        <p>Please review and resolve this alert on the admin console.</p>
+    """
+    context = {
+        'severity_badge': severity_badge,
+        'alert_type': alert.alert_type,
+        'subject_text': alert.subject,
+        'message': alert.message,
+        'related_entity_type': alert.related_entity_type,
+        'related_entity_id': alert.related_entity_id,
+        'heading': f"Admin alert: {alert.alert_type}",
+    }
+    subject = f"[Aoin {severity_badge}] {alert.subject[:160]}"
+    sent = 0
+    for email in admin_emails:
+        if send_email(email, subject, template_content, dict(context)):
+            sent += 1
+    return sent
+
+
 def send_merchant_profile_approval_email(merchant_user, merchant_profile):
     """Notifies merchant of profile approval with the new AOIN theme."""
     frontend_url = current_app.config['FRONTEND_URL'].rstrip('/')
