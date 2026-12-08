@@ -22,6 +22,7 @@ from models.system_monitoring import SystemMonitoring
 
 from routes.superadmin_routes import superadmin_bp
 from routes.merchant_routes import merchant_dashboard_bp
+from routes.settlement_routes import merchant_settlement_bp, admin_settlement_bp
 from routes.merchant_account_deletion_routes import merchant_account_deletion_bp
 from routes.user_account_deletion_routes import user_account_deletion_bp
 from routes.product_routes import product_bp
@@ -411,6 +412,8 @@ def create_app(config_name=None):
     app.register_blueprint(document_bp, url_prefix='/api/merchant/documents')
     app.register_blueprint(superadmin_bp, url_prefix='/api/superadmin')
     app.register_blueprint(merchant_dashboard_bp, url_prefix='/api/merchant-dashboard')
+    app.register_blueprint(merchant_settlement_bp, url_prefix='/api/merchant-dashboard')
+    app.register_blueprint(admin_settlement_bp, url_prefix='/api/superadmin')
     app.register_blueprint(merchant_account_deletion_bp, url_prefix='/api/merchant-dashboard')
     app.register_blueprint(user_account_deletion_bp, url_prefix='/api/users')
     app.register_blueprint(country_bp)
@@ -1198,6 +1201,40 @@ def create_app(config_name=None):
         start_sla_breach_scheduler()
     except Exception as e:
         app.logger.error(f"Failed to start SLA breach scheduler: {str(e)}")
+
+    # Daily settlement cycle — generates one Settlement row per merchant.
+    # Runs at 02:00 IST (20:30 UTC previous day) to catch the last hour's
+    # DELIVERED webhooks and give merchants fresh numbers by morning.
+    def start_settlement_scheduler():
+        sched = BackgroundScheduler()
+
+        def settlement_job():
+            with app.app_context():
+                from services.settlement_service import run_settlement_cycle
+                try:
+                    run_settlement_cycle(logger_=app.logger)
+                except Exception as e:
+                    app.logger.error(
+                        "Settlement cycle job failed: %s", e, exc_info=True
+                    )
+
+        # 02:00 IST == 20:30 UTC
+        sched.add_job(
+            settlement_job,
+            "cron",
+            hour=20,
+            minute=30,
+            id="daily_settlement_cycle",
+            replace_existing=True,
+            max_instances=1,
+        )
+        sched.start()
+        app.logger.info("Daily settlement scheduler started (02:00 IST / 20:30 UTC)")
+
+    try:
+        start_settlement_scheduler()
+    except Exception as e:
+        app.logger.error(f"Failed to start settlement scheduler: {str(e)}")
 
     return app
 
