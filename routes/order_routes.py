@@ -1,4 +1,4 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 from controllers.order_controller import OrderController
 from models.enums import OrderStatusEnum, PaymentStatusEnum, PaymentMethodEnum
 from auth.utils import role_required
@@ -226,6 +226,39 @@ def get_order(order_id):
             'status': 'error',
             'message': str(e)
         }), 500
+
+
+@order_bp.route('/<string:order_id>/fulfillment', methods=['GET'])
+@jwt_required()
+def get_order_fulfillment_view(order_id):
+    """Per-merchant fulfillment breakdown for a multi-merchant order.
+
+    Buyer sees one row per merchant with that merchant's shipment state,
+    AWB, carrier, and last-synced timestamp. Single-merchant orders
+    still return the same shape (one row in `merchants`).
+    """
+    from services.order_fulfillment_view import per_merchant_view
+    try:
+        user_id = get_jwt_identity()
+        order = Order.query.filter_by(order_id=order_id).first()
+        if not order:
+            return jsonify({"error": "Order not found"}), 404
+        # Ownership: buyer who placed it OR a merchant who sold an item on it.
+        is_owner = order.user_id is not None and int(order.user_id) == int(user_id)
+        if not is_owner:
+            from auth.models.models import MerchantProfile
+            merchant = MerchantProfile.query.filter_by(user_id=user_id).first()
+            is_merchant_on_order = (
+                merchant and any(i.merchant_id == merchant.id for i in order.items)
+            )
+            if not is_merchant_on_order:
+                return jsonify({"error": "Not allowed"}), 403
+
+        view = per_merchant_view(order_id)
+        return jsonify(view), 200
+    except Exception as e:
+        current_app.logger.error(f"get_order_fulfillment_view error: {e}")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 @order_bp.route('/<string:order_id>/invoice', methods=['GET'])

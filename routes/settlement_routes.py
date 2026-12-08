@@ -478,6 +478,22 @@ def admin_create_adjustment():
         return jsonify({"error": "Internal server error"}), 500
 
 
+@admin_settlement_bp.route('/gstr-1/<int:merchant_id>/<string:month>.json', methods=['GET'])
+@super_admin_role_required
+def admin_gstr1_json(merchant_id, month):
+    """Per-merchant GSTR-1 JSON for a month. Shape matches the GST portal's
+    offline-tool upload format — CA imports directly, no transcription."""
+    from services.gstr1_service import build_gstr1_for_merchant
+    try:
+        data = build_gstr1_for_merchant(merchant_id=merchant_id, month=month)
+        return jsonify(data), 200
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        current_app.logger.error(f"admin_gstr1_json error: {e}", exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
 @admin_settlement_bp.route('/settlements/gstr-8/<string:month>.csv', methods=['GET'])
 @super_admin_role_required
 def admin_gstr8_csv(month):
